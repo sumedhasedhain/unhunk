@@ -127,9 +127,9 @@ In CI, fetch the full history first (`fetch-depth: 0` with `actions/checkout`).
 
 ## How it works
 
-1. A private repository is made in the temp directory. It reads objects from yours and shares
-   nothing else; its refs and its line-ending and filter
-   settings are copies, and it has no stash, hooks or remote. Everything happens in its worktrees. They hold committed files only.
+1. A private repository is made in the temp directory. It reads objects from yours. Branch and tag
+   names, line-ending settings and filter settings are copied; there is no stash, hook or remote.
+   Everything happens in its worktrees, which hold committed files only.
 2. The unchanged head is tested at least twice, on all copies at once. If it is red or flaky,
    unhunk stops: a revert would prove nothing.
 3. Each hunk, new file, deletion, rename, mode change or binary change is reverted by itself, and
