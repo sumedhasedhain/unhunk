@@ -211,14 +211,14 @@ if text[4] == "old": sys.exit(125)
 """
     repo.commit({"run.py": script, "a.txt": "old\n-\nold\n-\nold\n"})
     repo.commit({"a.txt": "new\n-\nnew\n-\nnew\n"})
-    args = ("--format", "json", "--broken-exit", "7", "--timeout", "3", "--", PY, "run.py")
+    args = ("--format", "json", "--broken-exit", "7", "--timeout", "2", "--", PY, "run.py")
     done = repo.run("--base", "main~1", "--max-inconclusive", "2", *args)
     assert done.returncode == 1, done.stderr
     data = json.loads(done.stdout)
     assert [h["status"] for h in data["hunks"]] == ["inconclusive"] * 3
     reasons = [h["reason"] for h in data["hunks"]]
     assert "exit code 7" in reasons[0]
-    assert "timed out after 3 s" in reasons[1]
+    assert "timed out after 2 s" in reasons[1]
     assert "exit code 125" in reasons[2]
     assert repo.run("--base", "main~1", *args).returncode == 0
 
@@ -236,12 +236,14 @@ def test_mode_symlink_case_rename_and_submodule(repo: Repo) -> None:
     repo.git("commit", "-q", "-m", "change")
     code = "import os, sys; sys.exit('name.txt' not in os.listdir('.'))"
     data = repo.result("--", PY, "-c", code)
-    assert statuses(data) == {
-        "run.sh mode": "unproven",
-        "link new file": "unproven",
-        "name.txt rename": "covered",
-    }
-    assert [s["where"] for s in data["skipped"]] == ["sub"]
+    found = {"link new file": "unproven", "name.txt rename": "covered"}
+    skipped = ["sub"]
+    if os.name == "nt":  # a copy there cannot show the difference
+        skipped.insert(0, "run.sh (mode 100644 -> 100755)")
+    else:
+        found["run.sh mode"] = "unproven"
+    assert statuses(data) == found
+    assert [s["where"] for s in data["skipped"]] == skipped
 
 
 def test_command_that_is_part_of_the_change(repo: Repo) -> None:
@@ -427,5 +429,5 @@ def test_json_and_markdown(repo: Repo) -> None:
     assert data["summary"] == {"unproven": 2, "covered": 2, "inconclusive": 0}
     page = repo.run("--base", "main~1", "--format", "markdown", "--", *PYTEST).stdout
     assert "**4 hunks: 2 unproven, 2 covered, 0 inconclusive**" in page
-    assert "- #3 `cart.py:7`: tests still pass" in page
+    assert "- #3 `cart.py:7`: `tests still pass`" in page
     assert '  +    return f"{count} items"' in page

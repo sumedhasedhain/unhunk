@@ -4,14 +4,14 @@
 
 #### Unproven: the tests pass without these
 
-- #2 `shop/cart.py:7-8`: tests still pass
+- #2 `shop/cart.py:7-8`: `tests still pass`
 
   ```diff
   +    if weight > 20:
   +        return 9
   ```
 
-- #3 `shop/export.py (new file)`: tests still pass
+- #3 `shop/export.py (new file)`: `tests still pass`
 
   ```diff
   +def to_csv(rows):
@@ -21,7 +21,7 @@
 <details>
 <summary>Covered (1)</summary>
 
-- #1 `shop/cart.py:1-2`: tests fail (exit code 1)
+- #1 `shop/cart.py:1-2`: `tests fail (exit code 1)`
 
 </details>
 
@@ -33,4 +33,4 @@
 
 </details>
 
-Command: `python -m pytest -q  (no shell)`. Range: `28e8b51f12..fd97191457`.
+Command: `python -m pytest -q  (no shell)`. Range: `4fb46e898f..5d207884fa`.

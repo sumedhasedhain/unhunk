@@ -8,9 +8,11 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import PY, Repo, statuses
+from helpers import PY, STOP, Repo, link_folder, statuses
 
-from unhunk.workspace import Source, config_lines, remove_tree, workspace
+from unhunk.files import remove
+from unhunk.process import NEW_GROUP
+from unhunk.workspace import Source, config_lines, workspace
 
 HOSTILE = """\
 import pathlib, subprocess
@@ -116,16 +118,6 @@ def test_temp_folder_inside_the_checkout_is_refused(repo: Repo) -> None:
     assert repo.snapshot() == before
 
 
-def link_folder(link: Path, target: Path) -> None:
-    """A symlink, or on Windows a junction, which needs no privilege."""
-    if sys.platform == "win32":
-        import _winapi
-
-        _winapi.CreateJunction(str(target), str(link))
-    else:
-        link.symlink_to(target)
-
-
 def test_copy_refuses_links_into_the_checkout(repo: Repo) -> None:
     busy_repo(repo)
     (repo.root / "node_modules").mkdir()
@@ -142,7 +134,7 @@ def test_cleaning_up_does_not_follow_links(tmp_path: Path) -> None:
     folder = tmp_path / "folder"
     folder.mkdir()
     link_folder(folder / "link", precious)
-    remove_tree(folder)
+    assert remove(folder)
     assert not folder.exists()
     assert (precious / "file").read_text() == "keep"
 
@@ -256,7 +248,7 @@ def test_terminate_or_ctrl_break_cleans_up(repo: Repo, tmp_path: Path) -> None:
     busy_repo(repo)
     before = repo.snapshot()
     marker = tmp_path / "started"
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = NEW_GROUP
     process = subprocess.Popen(
         interrupted_command(repo, marker),
         cwd=repo.root,
@@ -265,27 +257,28 @@ def test_terminate_or_ctrl_break_cleans_up(repo: Repo, tmp_path: Path) -> None:
         creationflags=flags,
     )
     wait_for(marker, process)
-    process.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM)
+    process.send_signal(STOP)
     assert process.wait(60) == 130
     assert repo.snapshot() == before
     assert list(repo.temp.iterdir()) == []
 
 
 def test_interrupted_run_resumes(repo: Repo, tmp_path: Path) -> None:
-    lines = [f"{i}\n" for i in range(9)]
+    lines = [f"{i}\n" for i in range(25)]
     repo.commit({"a.txt": "".join(lines)})
     repo.commit({"a.txt": "".join(f"x{x}" if i % 2 else x for i, x in enumerate(lines))})
     marker, gate = tmp_path / "started", tmp_path / "gate"
-    # Hangs on the third hunk until the gate opens. Same command both times, as the cache needs.
+    # Hangs on the 11th hunk, after the first check, until the gate opens. The command is the
+    # same both times, as the cache needs.
     code = (
         "import pathlib, sys, time\n"
-        "if 'x5' not in open('a.txt').read():\n"
+        "if 'x21' not in open('a.txt').read():\n"
         "    pathlib.Path(sys.argv[1]).touch()\n"
         "    while not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n"
     )
     args = ["--base", "main~1", "--jobs", "1", "--timeout", "60", "--format", "json"]
     args += ["--", PY, "-c", code, str(marker), str(gate)]
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = NEW_GROUP
     process = subprocess.Popen(
         [PY, "-m", "unhunk", *args],
         cwd=repo.root,
@@ -294,8 +287,8 @@ def test_interrupted_run_resumes(repo: Repo, tmp_path: Path) -> None:
         creationflags=flags,
     )
     wait_for(marker, process)
-    process.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM)
+    process.send_signal(STOP)
     assert process.wait(60) == 130
     gate.touch()
     data = repo.result(*args[2:])
-    assert [h["cached"] for h in data["hunks"]] == [True, True, False, False]
+    assert [h["cached"] for h in data["hunks"]] == [True] * 10 + [False] * 2

@@ -7,15 +7,16 @@ import queue
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from unhunk import __version__
 from unhunk.changes import (
     DEFAULT_SKIPS,
     Unit,
+    deleted_python_problem,
     matches,
     only_formatting,
     python_problem,
@@ -24,7 +25,16 @@ from unhunk.changes import (
 )
 from unhunk.errors import UnhunkError
 from unhunk.process import Cancelled, CannotStart, Command, Finished, run
-from unhunk.workspace import Source, Workspace, clean_env, copy_into, workspace
+from unhunk.workspace import (
+    Blocked,
+    Source,
+    Workspace,
+    clean_env,
+    copy_digests,
+    copy_into,
+    copy_origin,
+    workspace,
+)
 
 COVERED, UNPROVEN, INCONCLUSIVE = "covered", "unproven", "inconclusive"
 
@@ -34,6 +44,10 @@ CANNOT_TEST = 125
 # ponytail: a cap on builds per group search; a large tangle ends up in a group that is valid
 # but bigger than needed. Raise it if real changes hit it.
 GROUP_BUILDS = 60
+
+# Results are kept only once the unchanged head has passed again after them. Doing that every so
+# many hunks per copy bounds what an interruption can lose, for about a tenth more runs.
+HUNKS_PER_CHECK = 10
 
 
 @dataclass(frozen=True)
@@ -91,17 +105,24 @@ class Outcome:
 
 
 class Cache:
-    """One small JSON file per tried tree. Holds results, never test output."""
+    """One small JSON file per tried tree. Holds results, never test output.
+
+    `put` only holds a result back. `keep` writes what is held, after a check has shown that the
+    environment was still sound.
+    """
 
     def __init__(self, folder: Path | None, scope: object) -> None:
         self.folder = folder
         self.scope = json.dumps(scope, sort_keys=True)
+        self.pending: dict[str, Outcome] = {}
 
     def _file(self, tree: str) -> Path | None:
         name = hashlib.sha256(f"{self.scope}\0{tree}".encode("utf-8", "replace")).hexdigest()
         return self.folder / name[:2] / f"{name}.json" if self.folder else None
 
     def get(self, tree: str) -> Outcome | None:
+        if tree in self.pending:
+            return self.pending[tree]
         file = self._file(tree)
         try:
             data = json.loads(file.read_text("utf-8")) if file else None
@@ -112,6 +133,14 @@ class Cache:
             return None  # absent or damaged: run it again
 
     def put(self, tree: str, outcome: Outcome) -> None:
+        self.pending[tree] = outcome
+
+    def keep(self) -> None:
+        for tree, outcome in self.pending.items():
+            self._write(tree, outcome)
+        self.pending.clear()
+
+    def _write(self, tree: str, outcome: Outcome) -> None:
         file = self._file(tree)
         if file is None or outcome.status == "stopped":
             return
@@ -135,11 +164,11 @@ class Cache:
 
 
 def default_cache() -> Path:
-    if os.name == "nt":
-        root = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
-    else:
-        root = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(root) / "unhunk"
+    name = "LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME"
+    root = Path(os.environ.get(name, ""))
+    if not root.is_absolute():  # the XDG specification says to ignore a relative path
+        root = Path.home() / ("AppData/Local" if os.name == "nt" else ".cache")
+    return root / "unhunk"
 
 
 def collect(
@@ -157,7 +186,9 @@ def collect(
             skipped.append((entry.new_path, "submodule: not checked out in the copy"))
             continue
         for unit in units_of(entry, space.ranges(entry, options.context)):
-            if only_formatting(unit):
+            if unit.kind == "mode" and os.name == "nt":
+                skipped.append((unit.where, "Windows files have no executable bit to revert"))
+            elif only_formatting(unit):
                 skipped.append((unit.where, "only comments or layout"))
             else:
                 units.append(
@@ -181,7 +212,9 @@ def collect(
 
 
 def shrink(units: Sequence[Unit], keep: Unit, builds: Callable[[list[Unit]], bool]) -> list[Unit]:
-    """Find a small set that contains `keep` and still builds when all of it is reverted.
+    """Find a set that contains `keep`, builds when all of it is reverted, and has no spare part.
+
+    It is not always the smallest: it is one from which no single unit can be left out.
 
     `units` as a whole must build. Drops halves, then quarters, and so on, as in delta debugging.
     """
@@ -217,48 +250,54 @@ class Engine:
         self.log = log
         self.jobs = min(options.jobs, max(options.baseline_runs, len(units)))
         self.cancel = threading.Event()
-        self.env = clean_env()
+        self.env = clean_env() | {"GIT_CEILING_DIRECTORIES": str(space.folder)}
+        self.origins = [copy_origin(space.source, name) for name in options.copy]
         self.timeout = options.timeout or 600.0
         self.idle: queue.SimpleQueue[Path] = queue.SimpleQueue()
         self.cache = Cache(
             options.cache,
             [
+                2,  # the format and meaning of an entry
                 __version__,
                 options.test,
                 options.build,
                 options.setup,
                 options.copy,
+                copy_digests(self.origins),
                 options.broken_exit,
                 space.source.prefix,
                 sys.platform,
             ],
         )
 
-    def _command(self, command: Command, worktree: Path) -> Finished:
-        return run(
-            command, worktree / self.space.source.prefix, self.env, self.timeout, self.cancel
-        )
+    def _command(self, command: Command, copy: Path) -> Finished:
+        return run(command, copy / self.space.source.prefix, self.env, self.timeout, self.cancel)
 
-    def add_worktree(self) -> None:
-        worktree = self.space.add_worktree(self.head)
-        for name in self.options.copy:
-            copy_into(self.space.source, name, worktree)
+    def add_copy(self) -> Path:
+        copy = self.space.add_copy()
+        self.space.checkout(copy, self.head)
+        for origin in self.origins:
+            copy_into(self.space.source, origin, copy)
         if self.options.setup:
-            done = self._command(self.options.setup, worktree)
+            done = self._command(self.options.setup, copy)
             if done.code != 0:
                 what = done.problem or f"exit code {done.code}"
                 raise UnhunkError(f"The setup command failed ({what}).\n{done.tail}")
-        self.space.keep_untracked(worktree)
-        self.idle.put(worktree)
+        self.space.keep(copy)
+        return copy
 
-    def execute(self, tree: str, build_only: bool = False) -> Outcome:
-        """Build and test one tree in a free worktree."""
-        worktree = self.idle.get()
+    def execute(self, tree: str, written: Iterable[str] = (), build_only: bool = False) -> Outcome:
+        """Build and test one tree in a free copy."""
+        copy = self.idle.get()
         try:
-            self.space.checkout(worktree, self.head, tree)
+            if not self.space.checkout(copy, tree, written):
+                # The last run deleted something that setup had made.
+                self.space.discard(copy)
+                copy = self.add_copy()
+                self.space.checkout(copy, tree, written)
             seconds = 0.0
             if self.options.build:
-                done = self._command(self.options.build, worktree)
+                done = self._command(self.options.build, copy)
                 seconds = done.seconds
                 if done.code is None:
                     return Outcome("stopped", f"the build {done.problem}", seconds, tail=done.tail)
@@ -267,7 +306,7 @@ class Engine:
                     return Outcome("broken", reason, seconds, tail=done.tail)
             if build_only:
                 return Outcome("pass", "builds", seconds)
-            done = self._command(self.options.test, worktree)
+            done = self._command(self.options.test, copy)
             seconds += done.seconds
             if done.code is None:
                 return Outcome("stopped", f"the tests {done.problem}", seconds, tail=done.tail)
@@ -277,37 +316,37 @@ class Engine:
                 reason = f"exit code {done.code} means it cannot be tested"
                 return Outcome("stopped", reason, seconds, tail=done.tail)
             return Outcome("fail", f"tests fail (exit code {done.code})", seconds, tail=done.tail)
-        except CannotStart as error:  # the program itself can be part of the change
+        except (CannotStart, Blocked) as error:  # the program itself can be part of the change
             return Outcome("stopped", str(error))
         finally:
-            self.idle.put(worktree)
+            self.idle.put(copy)
 
-    def problem(self, units: list[Unit]) -> tuple[str, str]:
-        """Return (tree, "") or ("", why these units cannot be reverted without others)."""
+    def problem(self, units: list[Unit]) -> str:
+        """Say why these units cannot be reverted without others, or return ""."""
         edits = revert(units)
         reason = python_problem(edits, units)
         if reason:
-            return "", reason
-        paths = (self.head_paths - edits.removed) | edits.written.keys()
+            return reason
+        paths = (self.space.head_paths - edits.removed) | edits.written.keys()
         for path in edits.written:
             parts = path.split("/")
-            clash = next(
-                (p for i in range(1, len(parts)) if (p := "/".join(parts[:i])) in paths), None
-            )
-            if clash or any(other.startswith(path + "/") for other in paths):
-                return "", f"{path} cannot exist next to the rest of the change"
-        return self.space.tree(self.head, edits), ""
+            above = any("/".join(parts[:i]) in paths for i in range(1, len(parts)))
+            if above or any(other.startswith(path + "/") for other in paths):
+                return f"{path} cannot exist next to the rest of the change"
+        return ""
 
     def attempt(self, units: list[Unit]) -> Outcome:
-        tree, reason = self.problem(units)
+        reason = self.problem(units)
         if reason:
             return Outcome("broken", reason)
-        known = self.cache.get(tree)
-        if known:
-            return known
-        outcome = self.execute(tree)
-        self.cache.put(tree, outcome)
-        return outcome
+        edits = revert(units)
+        tree = self.space.tree(edits)
+        outcome = self.cache.get(tree)
+        if outcome is None:
+            outcome = self.execute(tree, edits.written)
+            self.cache.put(tree, outcome)
+        doubt = deleted_python_problem(units) if outcome.status == "fail" else None
+        return replace(outcome, status="stopped", reason=doubt) if doubt else outcome
 
     def judge(self, unit: Unit) -> Verdict:
         outcome = self.attempt([unit])
@@ -321,20 +360,26 @@ class Engine:
 
         def builds(units: list[Unit]) -> bool:
             nonlocal left
-            tree, reason = self.problem(units)
-            if reason:
+            if self.problem(units):
                 return False
             if not self.options.build:
                 return True
             if left <= 0:
                 return False
             left -= 1
-            return self.execute(tree, build_only=True).status == "pass"
+            edits = revert(units)
+            tree = self.space.tree(edits)
+            return self.execute(tree, edits.written, build_only=True).status == "pass"
 
         if len(self.units) < 2 or not builds(self.units):
             return Verdict(unit, INCONCLUSIVE, alone.reason, alone.seconds, alone.cached)
         group = shrink(self.units, unit, builds)
-        return self.verdict(unit, self.attempt(group), tuple(sorted(u.id for u in group[1:])))
+        outcome = self.attempt(group)
+        if outcome.status == "fail" and self.attempt(group[1:]).status == "fail":
+            # The partners alone make the tests fail, so this says nothing about the unit.
+            reason = "the tests already fail without the hunks it had to be reverted with"
+            outcome = replace(outcome, status="stopped", reason=reason)
+        return self.verdict(unit, outcome, tuple(sorted(u.id for u in group[1:])))
 
     def verdict(self, unit: Unit, outcome: Outcome, others: tuple[int, ...] = ()) -> Verdict:
         status = {"pass": UNPROVEN, "fail": COVERED}.get(outcome.status, INCONCLUSIVE)
@@ -358,10 +403,9 @@ class Engine:
 
     def baseline(self, pool: ThreadPoolExecutor, report: Report) -> None:
         """Run the unchanged head on all workers at once, so that a clash between them shows."""
-        tree = self.space.tree(self.head, revert([]))
         runs = max(self.options.baseline_runs, self.jobs)
         outcomes: list[Outcome] = []
-        self.gather(pool, [lambda: self.execute(tree)] * runs, outcomes.append)
+        self.gather(pool, [lambda: self.execute(self.head)] * runs, outcomes.append)
         bad = [o for o in outcomes if o.status != "pass"]
         if bad:
             red = len(bad) == runs
@@ -394,9 +438,8 @@ class Engine:
         return "A flaky suite cannot tell a noticed hunk from bad luck: fix it first."
 
     def run(self, report: Report) -> None:
-        self.head_paths = self.space.paths(self.head)
         for _ in range(self.jobs):
-            self.add_worktree()
+            self.idle.put(self.add_copy())
         with ThreadPoolExecutor(self.jobs) as pool:
             self.baseline(pool, report)
             runs = len(report.baseline_seconds)
@@ -410,38 +453,55 @@ class Engine:
                     f"#{verdict.unit.id} {verdict.unit.where} ({verdict.seconds:.1f} s{note})"
                 )
 
-            self.gather(pool, [lambda u=u: self.judge(u) for u in self.units], record)  # type: ignore[misc]
-            report.verdicts.sort(key=lambda v: v.unit.id)
-            if any(v.status == COVERED and not v.cached for v in report.verdicts):
-                last: list[Outcome] = []
-                tree = self.space.tree(self.head, revert([]))
-                self.gather(pool, [lambda: self.execute(tree)], last.append)
-                if last[0].status != "pass":
-                    raise UnhunkError(
-                        "The unchanged head passed at the start and does not pass any more "
-                        f"({last[0].reason}), so the failures in between prove nothing. Look for "
-                        "state outside the repository, and run again with --no-cache.\n"
-                        f"--- last output ---\n{last[0].tail.strip()}"
-                    )
+            size = HUNKS_PER_CHECK * self.jobs
+            for at in range(0, len(self.units), size):
+                batch = self.units[at : at + size]
+                self.gather(pool, [lambda u=u: self.judge(u) for u in batch], record)  # type: ignore[misc]
+                if self.cache.pending:
+                    self.check(pool)
+                    self.cache.keep()
+        report.verdicts.sort(key=lambda v: v.unit.id)
+
+    def check(self, pool: ThreadPoolExecutor) -> None:
+        """Test the unchanged head again: only then do the failures before it mean anything."""
+        last: list[Outcome] = []
+        self.gather(pool, [lambda: self.execute(self.head)], last.append)
+        if last[0].status != "pass":
+            raise UnhunkError(
+                "The unchanged head passed at the start and does not pass any more "
+                f"({last[0].reason}), so the failures in between prove nothing and were not kept. "
+                "Look for state outside the repository.\n"
+                f"--- last output ---\n{last[0].tail.strip()}"
+            )
 
 
 def analyse(cwd: Path, options: Options, log: Callable[[str], None]) -> Report:
     source = Source(cwd)
     base, head = source.commit(options.base), source.commit(options.head)
+    if options.cache and not options.list_only and source.owns(options.cache):
+        raise UnhunkError(
+            f"The cache directory {options.cache} is inside your checkout, where unhunk must not "
+            "write. Set LOCALAPPDATA (Windows) or XDG_CACHE_HOME to another place, or use "
+            "--no-cache."
+        )
     dirty = options.head == "HEAD" and source.dirty()
     with workspace(source) as space:
         fork = space.merge_base(base, head)
         units, skipped = collect(space, fork, head, options)
         report = Report(options, fork, head, dirty, units, skipped)
         if not options.list_only and units:
-            space.prepare_index(head)
+            space.use_head(head)
             engine = Engine(space, head, options, units, log)
             try:
                 engine.run(report)
             except (KeyboardInterrupt, Cancelled):
                 log(
                     f"stopped: {len(report.verdicts)} of {len(units)} hunks were done"
-                    + (". Run the same command to go on from there." if options.cache else ".")
+                    + (
+                        ". Run the same command to go on from the last check."
+                        if options.cache
+                        else "."
+                    )
                 )
                 raise KeyboardInterrupt from None
         return report

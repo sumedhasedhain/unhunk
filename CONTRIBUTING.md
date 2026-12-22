@@ -2,11 +2,14 @@
 
 ```console
 python -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -e . build mypy pip-audit pytest pytest-xdist ruff
 .venv/bin/python -m ruff format --check .
 .venv/bin/python -m ruff check .
-.venv/bin/python -m mypy
+.venv/bin/python -m mypy --platform linux
+.venv/bin/python -m mypy --platform win32
 .venv/bin/python -m pytest
+.venv/bin/python -m pip_audit --skip-editable
 ```
 
 On Windows the interpreter is `.venv\Scripts\python.exe`. The Node.js test is skipped without Node.js.

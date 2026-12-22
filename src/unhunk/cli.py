@@ -5,6 +5,7 @@ import io
 import math
 import signal
 import sys
+import traceback
 from pathlib import Path
 from types import FrameType
 
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="unhunk",
         usage="unhunk --base REF [options] -- TEST COMMAND",
         description="Put each hunk of a change back, run the tests, and report the hunks no test "
-        "notices. Works in a temporary copy; your checkout is never written to.",
+        "notices. Works in a temporary copy, not in your checkout.",
         epilog="Exit codes: 0 within the limits, 1 too many unproven or inconclusive hunks, "
         "2 no result (wrong usage, red or flaky baseline), 130 interrupted.",
     )
@@ -109,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("--max-inconclusive", type=whole(0, 100000), metavar="N", help="(default: no limit)")
     add("--format", choices=FORMATS, default="text", help="what to print (default: text)")
     add("--no-cache", action="store_true", help="neither read nor write earlier results")
-    add("--list", action="store_true", help="show the hunks and stop")
+    add("--list", action="store_true", help="show the hunks and run no command")
     add("command", nargs="*", metavar="TEST COMMAND", help="after --")
     return parser
 
@@ -150,6 +151,8 @@ def options_from(args: argparse.Namespace, parser: argparse.ArgumentParser) -> O
 
 
 def interrupt(number: int, frame: FrameType | None) -> None:
+    for other in STOP_SIGNALS:  # one is enough; more would interrupt the clean-up
+        signal.signal(other, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
@@ -173,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         return 130
+    except Exception:  # a bug, which must not look like exit code 1
+        traceback.print_exc()
+        print("unhunk: this is a bug in unhunk; there is no result.", file=sys.stderr)
+        return 2
     print(FORMATS[args.format](report), end="")
     limit = args.max_inconclusive
     too_many = report.count(UNPROVEN) > args.max_unproven or (

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,12 @@ from typing import Any
 PY = Path(sys.executable).as_posix()
 PYTEST = [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist"]
 UNIT = [PY, "-m", "unittest", "-q"]
+
+
+if sys.platform == "win32":
+    STOP = signal.CTRL_BREAK_EVENT
+else:
+    STOP = signal.SIGTERM
 
 
 class Repo:
@@ -50,7 +57,11 @@ class Repo:
     def env(self) -> dict[str, str]:
         temp = str(self.temp)
         cache = str(self.cache)
-        return os.environ | {
+        # Set by some terminals; most users do not have its protection.
+        inherited = {
+            k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+        }
+        return inherited | {
             "TMPDIR": temp,
             "TEMP": temp,
             "TMP": temp,
@@ -103,3 +114,13 @@ def statuses(data: dict[str, Any]) -> dict[str, str]:
         key = f"{h['path']}:{h['new_start']}" if h["kind"] == "hunk" else f"{h['path']} {h['kind']}"
         out[key] = h["status"]
     return out
+
+
+def link_folder(link: Path, target: Path) -> None:
+    """A symlink, or on Windows a junction, which needs no privilege."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)

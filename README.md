@@ -19,12 +19,12 @@ small synthetic repository ([how it was recorded](docs/evidence/record.py),
 
 ```text
 $ unhunk --base main --format text --no-cache -- python -m pytest -q
-baseline green, 2 of 2 runs, 0.2 s
-[1/3] unproven     #2 shop/cart.py:7-8 (0.2 s)
-[2/3] covered      #1 shop/cart.py:1-2 (0.2 s)
-[3/3] unproven     #3 shop/export.py (new file) (0.2 s)
+baseline green, 2 of 2 runs, 0.3 s
+[1/3] unproven     #2 shop/cart.py:7-8 (0.3 s)
+[2/3] covered      #1 shop/cart.py:1-2 (0.3 s)
+[3/3] unproven     #3 shop/export.py (new file) (0.3 s)
 
-unhunk 0.1.0  28e8b51f12..fd97191457
+unhunk 0.1.0  4fb46e898f..5d207884fa
 command  python -m pytest -q  (no shell)
 
 UNPROVEN: the tests pass without these
@@ -37,8 +37,9 @@ UNPROVEN: the tests pass without these
          +def to_csv(rows):
          +    return "\n".join(",".join(map(str, row)) for row in rows)
 
-COVERED: the tests fail without these
+COVERED: the test command fails without these
   #1   shop/cart.py:1-2
+       tests fail (exit code 1)
 
 Skipped
   shop/cart.py:5: only comments or layout
@@ -63,10 +64,12 @@ python -m pip install .
 Then, in the repository you want to examine, with your work committed:
 
 ```console
-python -m unhunk --base main -- python -m pytest -q
+unhunk --base main -- python -m pytest -q
 ```
 
-`unhunk` works as a command too, wherever pip puts scripts on your PATH.
+If pip's script folder is not on your PATH, write `python -P -m unhunk` instead of `unhunk`. The `-P`
+matters: without it Python looks for modules in the current directory first, which here is the
+repository you are examining.
 
 ## Usage
 
@@ -85,8 +88,9 @@ Results:
 | unproven | The test command still passes without the hunk. |
 | inconclusive | No answer: the result does not build, timed out, or exited with 125. |
 
-"Covered" means that something failed. That can be an assertion, and it can also be a crash on
-import because a function is gone. Use `--build` to tell the two apart.
+"Covered" means that something failed. That can be an assertion, a crash on import because a name is
+gone, or code that no longer compiles. unhunk rules out the last one for Python. For other languages
+give `--build` a compiler or syntax check; without it the report says which hunks are in doubt.
 
 Options that matter most:
 
@@ -128,48 +132,65 @@ In CI, fetch the full history first (`fetch-depth: 0` with `actions/checkout`).
 ## How it works
 
 1. A private repository is made in the temp directory. It reads objects from yours. Branch and tag
-   names, line-ending settings and filter settings are copied; there is no stash, hook or remote.
-   Everything happens in its worktrees, which hold committed files only.
+   names, line-ending settings, attributes and filter settings are copied; there is no stash, hook or remote.
+   Everything happens in copies checked out from it, which hold committed files only.
 2. The unchanged head is tested at least twice, on all copies at once. If it is red or flaky,
    unhunk stops: a revert would prove nothing.
 3. Each hunk, new file, deletion, rename, mode change or binary change is reverted by itself, and
    the build and test commands run. Python hunks that change only comments or layout are skipped.
-4. A hunk that cannot be reverted alone, because the result is not valid Python, does not pass
-   `--build`, or puts a file where a folder is, is reverted together with the smallest set of
-   other hunks that makes it possible. The report names them.
-5. If any hunk was newly found covered, the unchanged head is tested once more. If it fails now, the
-   run is thrown out.
+4. A hunk that cannot be reverted alone, because Python cannot compile the result, it does not pass
+   `--build`, or puts a file where a folder is, is reverted together with other hunks,
+   none of which can be left out. The report names them. If the tests fail because of those others
+   already, the result is inconclusive.
+5. After every 10 hunks per copy, and at the end, the unchanged head is tested again. If it fails now,
+   the run stops and the results since the last such check are thrown away.
 
 Results are kept per file tree and command in your cache directory (`%LOCALAPPDATA%\unhunk`, or
-`$XDG_CACHE_HOME/unhunk`, or `~/.cache/unhunk`), so an interrupted run goes on where it stopped.
-Test output is not stored. Delete the directory whenever you like. The cache does not know about
-installed packages or services: use `--no-cache` after changing those.
+`$XDG_CACHE_HOME/unhunk`, or `~/.cache/unhunk`), so an interrupted run goes on from the last check.
+Test output is not stored. Delete the directory whenever you like. The cache knows the contents of
+`--copy` paths, but not about environment variables, installed packages or services: use
+`--no-cache` after changing those.
 
 More in [docs/architecture.md](docs/architecture.md).
 
 ## Safety
 
-- unhunk only reads from your repository. Your files, index, refs, stash and configuration are the
-  same bytes afterwards, also after Ctrl+C. The tests compare every file to check this.
-- It runs your test command, which means the code of the change. That is not a sandbox: the code
-  can do whatever you can do, including writing to absolute paths. Run it on changes that you would
-  also run the tests of.
-- On Windows, `.cmd` programs such as `npm` are run by `cmd.exe` even without `--shell`; Windows
-  works that way.
+What unhunk itself does:
+
+- It writes only to a new folder in the temp directory and to its cache. It refuses to run when either
+  of them is inside a checkout of the repository.
+- In your repository it runs git commands that read, without your hooks and filter programs. Your files,
+  index, refs, stash and configuration stay the same bytes, also after Ctrl+C. The one trace git can
+  leave is a newer timestamp on an object file that it was asked to write and already had.
+- Before it uses a copy again, it deletes everything the tests left there, without following links or
+  junctions, and it never trusts the copy's own `.git`.
+- It never starts a git that lies in the repository under review.
+
+What it cannot do:
+
+- It runs your test command, and so the code of the change. That is not a sandbox: this code can do
+  whatever you can do, including writing to your checkout by its absolute path. Run unhunk on changes
+  whose tests you would run anyway.
+- When files are checked out into a copy, git runs the filter programs from your configuration there,
+  as it does for you. Git LFS files stay pointers.
+- On Windows, `.cmd` programs such as `npm` are run by `cmd.exe` even without `--shell`. Windows works
+  that way.
 
 ## Limits
 
+- One failing test covers a whole hunk. Adjacent changed lines are one hunk, and a new file is one
+  hunk however long it is: a single test that touches a new module of 500 lines makes it covered.
+  Coverage or mutation testing tells you more about new files.
 - An editable install (`pip install -e`) points at your checkout, so the tests would never see the
   copy and every hunk would look unproven. unhunk warns when nothing was noticed at all.
   Install into the copy with `--setup`, or set the import path relative to it.
-- The run takes about (hunks + 3) x the time of your tests / jobs. Give a fast, relevant test
-  command.
+- The run takes about (hunks + 3) x the time of your tests / jobs, and each run checks out all files
+  again. Give a fast, relevant test command.
 - A hunk may be right and unproven: logging, comments in languages other than Python, performance
   work. The report is a list of questions, not of defects.
 - A test that fails at random during one revert makes that hunk look covered.
-- Submodules are not checked out, and Git LFS files appear as pointers.
-- Ignored files made by `--setup` or `--copy` stay between runs. A build cache in there that is
-  not keyed by content can mislead.
+- Submodules are not checked out. On Windows, changes of the executable bit are skipped.
+- Files that `--setup` or `--copy` made stay between runs, and tests can change their contents.
 
 ## Compared with
 
@@ -181,12 +202,13 @@ Based on the pages linked here, read on 22 December 2026.
 | [StrykerJS](https://stryker-mutator.io/docs/stryker-js/incremental/) | Mutates JavaScript and TypeScript, incrementally. | The same. |
 | [cargo-mutants `--in-diff`](https://mutants.rs/in-diff.html) | Mutates Rust in the regions of a diff. | The same. |
 | [teeth](https://pypi.org/project/teeth/) | Mutates changed lines in Python, JS/TS, Go and Rust. | Needs operators for the language; asks "what if this line were subtly wrong", not "what if it were missing". |
-| [unfaked](https://github.com/cmun2/unfaked) | Reverts the changed source files and reports *added tests* that still pass. | The closest relative. It judges the tests; unhunk judges each hunk, and runs any command. |
+| [unfaked](https://github.com/cmun2/unfaked) | Reverts the changed source files and reports *added tests* that still pass. | The closest published tool found so far. It judges the tests; unhunk judges each hunk, and runs any command. |
 | [hunkproof](https://github.com/JulienAu/hunkproof) | Reads agent transcripts and shows after which hunks something was run. | Needs no test run, and does not ask whether a test would notice. |
 
 Reverting units of a patch and rerunning the tests is also the core of Delta Residue Attribution in
 [Goel et al., arXiv:2611.34875](https://arxiv.org/abs/2611.34875), a study of unneeded edits by
-coding agents. unhunk was written independently and is a tool for a branch under review.
+coding agents, and some projects keep a script of their own for it. unhunk was written independently
+and is a tool for a branch under review.
 
 Mutation testing asks more of your tests than unhunk does. If you have it and it is fast enough,
 keep it. unhunk needs no operators, so it covers configuration, SQL, templates and any language, and

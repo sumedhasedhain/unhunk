@@ -4,7 +4,7 @@ Version 0.1.0 is an early release. This is what has been checked, and what has n
 
 | Area | State |
 |---|---|
-| Checkout, index, refs, stash and configuration unchanged | Tested by hashing every file before and after, with a test command that runs `git stash clear`, `branch -D`, `push`, `gc` and more; also after Ctrl+C. |
+| Checkout, index, refs, stash and configuration unchanged | Tested by hashing every file before and after, with a test command that runs `git stash clear`, `branch -D`, `push`, `gc` and more; also after Ctrl+C, with links and junctions left in the copy, and with a filter program configured. |
 | Windows 11, Python 3.13, git 2.55 | Full suite run. |
 | Linux (Ubuntu under WSL 2), Python 3.14, git 2.53 | Full suite run, without the Node.js test. |
 | macOS | Not run. |
@@ -14,11 +14,12 @@ Version 0.1.0 is an early release. This is what has been checked, and what has n
 
 Known weak spots:
 
-- On Windows, a background process that outlives a *successful* test command is not ended. It can keep
-  files open and make clean-up fail; unhunk then names the folder to delete.
+- On Linux and macOS, a background process that starts its own session outlives the test command.
+- On Windows, a read-only file that the tests hard-linked into the copy from elsewhere cannot be deleted
+  without changing the original. unhunk leaves it, stops and names the folder.
 - A flaky test that fails during exactly one revert is not detected.
 - With `--jobs` above 1, tests that share a port or a database can clash. The baseline runs all copies
   at once to show this early, but a rare clash can get through.
-- Each worker checks out the whole tree. Large repositories need the disk space and time for that.
+- Each run checks out the whole tree. Large repositories need the disk space and time for that.
 - Many small git processes are started. On Windows that adds a noticeable fraction of a second to
   each hunk.

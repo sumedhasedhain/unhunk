@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "unhunk": "0.1.0",
-  "base": "28e8b51f124ffe5db80271bcd2610fef6538ce53",
-  "head": "fd971914572207da67f46989dda60358101d7478",
+  "base": "4fb46e898f5c77de474fbfd4d19c20b23b96a518",
+  "head": "5d207884fab49ab82afb025450fdc478eac5f464",
   "command": [
     "python",
     "-m",
@@ -12,8 +12,8 @@
   "shell": false,
   "build": null,
   "baseline_seconds": [
-    0.24,
-    0.241
+    0.266,
+    0.288
   ],
   "summary": {
     "unproven": 2,
@@ -34,7 +34,7 @@
       "added": "def total(prices, discount=0):\n    return max(sum(prices) - discount, 0)\n",
       "status": "covered",
       "reason": "tests fail (exit code 1)",
-      "seconds": 0.373,
+      "seconds": 0.291,
       "cached": false,
       "reverted_together_with": []
     },
@@ -68,7 +68,7 @@
       "added": "def to_csv(rows):\n    return \"\\n\".join(\",\".join(map(str, row)) for row in rows)\n",
       "status": "unproven",
       "reason": "tests still pass",
-      "seconds": 0.234,
+      "seconds": 0.245,
       "cached": false,
       "reverted_together_with": []
     }

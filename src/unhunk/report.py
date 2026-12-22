@@ -45,8 +45,9 @@ def snippet(unit: Unit) -> list[str]:
     return lines
 
 
-def explain(verdict: Verdict) -> str:
-    reason = safe(verdict.reason)
+def explain(verdict: Verdict, markdown: bool = False) -> str:
+    # The reason can hold a file name, so in Markdown it must not become a link or a mention.
+    reason = code(verdict.reason) if markdown else safe(verdict.reason)
     if verdict.together_with:
         others = ", ".join(f"#{i}" for i in verdict.together_with)
         reason += f"; cannot be reverted alone, so it was reverted together with {others}"
@@ -57,6 +58,19 @@ def notes(report: Report) -> list[str]:
     found = []
     if report.dirty:
         found.append("Uncommitted changes in your checkout are not part of this run.")
+    if not report.options.build:
+        unsure = [
+            f"#{v.unit.id}"
+            for v in report.verdicts
+            if v.status == COVERED and not v.unit.path.endswith(".py")
+        ]
+        if unsure:
+            more = f" and {len(unsure) - 10} more" if len(unsure) > 10 else ""
+            found.append(
+                "Covered can also mean that the rest did not compile. unhunk checks that for "
+                f"Python only, so it is open for {', '.join(unsure[:10])}{more}. Give the build "
+                "or syntax check with --build to rule it out."
+            )
     if report.verdicts and report.count(UNPROVEN) == len(report.verdicts):
         found.append(
             "No hunk was noticed at all. Either nothing tests this change, or the command does "
@@ -90,7 +104,7 @@ def as_text(report: Report) -> str:
     for status, title in (
         (UNPROVEN, "UNPROVEN: the tests pass without these"),
         (INCONCLUSIVE, "INCONCLUSIVE: no result"),
-        (COVERED, "COVERED: the tests fail without these"),
+        (COVERED, "COVERED: the test command fails without these"),
     ):
         group = [v for v in report.verdicts if v.status == status]
         if not group:
@@ -98,8 +112,7 @@ def as_text(report: Report) -> str:
         out.append(title)
         for v in group:
             out.append(f"  #{v.unit.id:<3} {safe(v.unit.where)}")
-            if status != COVERED or v.together_with:
-                out.append(f"       {explain(v)}")
+            out.append(f"       {explain(v)}")
             if status != COVERED:
                 out += [f"         {line}" for line in snippet(v.unit)]
         out.append("")
@@ -133,7 +146,7 @@ def as_markdown(report: Report) -> str:
             out += [f"#### {title}", ""]
         for at, v in enumerate(group):
             lines = snippet(v.unit)
-            item = [f"- #{v.unit.id} {code(v.unit.where)}: {explain(v)}"]
+            item = [f"- #{v.unit.id} {code(v.unit.where)}: {explain(v, True)}"]
             if lines:
                 longest = max((len(r) for x in lines for r in re.findall("`+", x)), default=0)
                 fence = "`" * max(3, longest + 1)
@@ -146,7 +159,7 @@ def as_markdown(report: Report) -> str:
         out.append("")
     covered = [v for v in report.verdicts if v.status == COVERED]
     for title, rows in (
-        ("Covered", [f"#{v.unit.id} {code(v.unit.where)}: {explain(v)}" for v in covered]),
+        ("Covered", [f"#{v.unit.id} {code(v.unit.where)}: {explain(v, True)}" for v in covered]),
         ("Skipped", [f"{code(where)}: {reason}" for where, reason in report.skipped]),
     ):
         if rows:

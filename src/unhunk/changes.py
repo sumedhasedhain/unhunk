@@ -5,6 +5,7 @@ Everything here is pure: bytes in, bytes out. Git and processes live elsewhere.
 
 import ast
 import re
+import threading
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -217,31 +218,46 @@ def revert(units: Iterable[Unit]) -> Edits:
     return Edits(frozenset(removed), written)
 
 
-def _parse(data: bytes) -> str | None:
-    with warnings.catch_warnings():
+# warnings.catch_warnings changes the state of the whole process.
+_warnings_are_global = threading.Lock()
+
+
+def compiles(data: bytes) -> str | None:
+    """Return "" when Python compiles this, a reason when it does not, None when it cannot tell.
+
+    ast.parse is not enough: it accepts `await` outside an async function, among others.
+    """
+    with _warnings_are_global, warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return ast.dump(ast.parse(data))
+        try:
+            compile(data, "revert", "exec", dont_inherit=True)
+        except (SyntaxError, ValueError) as error:
+            return str(error.args[0]) or "syntax error"
+        except (RecursionError, MemoryError):
+            return None
+    return ""
 
 
 def python_problem(edits: Edits, units: Iterable[Unit]) -> str | None:
-    """Say why a reverted Python file cannot be compiled, if it could be compiled before.
+    """Say why a reverted Python file cannot be compiled, if it can be compiled at the head.
 
     Without this a revert that merely breaks the syntax would look like a caught regression.
     """
-    heads = {p: u.entry.new for u in units for p in (u.entry.old_path, u.entry.new_path)}
+    heads = {u.path: u.entry.new for u in units if u.entry.status != "D"}
+    heads |= {u.entry.old_path: u.entry.new for u in units if u.kind == "rename"}
     for path, (_, data) in edits.written.items():
-        if not path.endswith(".py"):
-            continue
-        try:
-            _parse(data)
-        except (SyntaxError, ValueError) as error:
-            try:
-                _parse(heads[path])
-            except (SyntaxError, ValueError, RecursionError, MemoryError):
-                continue  # not valid for this Python before the revert either: no evidence
-            return f"{path} is not valid Python without it ({error.args[0]})"
-        except (RecursionError, MemoryError):
-            continue
+        if path.endswith(".py") and path in heads:
+            reason = compiles(data)
+            if reason and compiles(heads[path]) == "":
+                return f"{path} is not valid Python without it ({reason})"
+    return None
+
+
+def deleted_python_problem(units: Iterable[Unit]) -> str | None:
+    """Say when a deleted Python file never compiled: a failure with it back proves nothing."""
+    for unit in units:
+        if unit.kind == "deleted file" and unit.path.endswith(".py") and compiles(unit.entry.old):
+            return f"tests fail, but {unit.path} was not valid Python before it was deleted either"
     return None
 
 
@@ -250,6 +266,10 @@ def only_formatting(unit: Unit) -> bool:
     if unit.kind != "hunk" or not unit.path.endswith(".py"):
         return False
     try:
-        return _parse(revert_hunks(unit.entry, [unit])) == _parse(unit.entry.new)
+        with _warnings_are_global, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            both = (revert_hunks(unit.entry, [unit]), unit.entry.new)
+            trees = [ast.dump(ast.parse(data)) for data in both]
+        return trees[0] == trees[1]
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
