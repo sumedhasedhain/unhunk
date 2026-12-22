@@ -9,7 +9,7 @@ from helpers import PY
 
 from unhunk import process
 from unhunk.errors import UnhunkError
-from unhunk.process import run, split_command
+from unhunk.process import CannotStart, run, split_command
 from unhunk.workspace import clean_env
 
 SPAWN = """
@@ -62,6 +62,14 @@ def test_arguments_reach_the_program_unchanged(tmp_path: Path) -> None:
 def test_missing_program_says_what_to_do(tmp_path: Path) -> None:
     with pytest.raises(UnhunkError, match="use a program on PATH"):
         run(["./nope"], tmp_path, clean_env(), 5, threading.Event())
+
+
+def test_program_that_cannot_be_started(tmp_path: Path) -> None:
+    program = tmp_path / "broken.exe"
+    program.write_bytes(b"\0 not a program")
+    program.chmod(0o755)
+    with pytest.raises(CannotStart, match="Cannot start"):
+        run([str(program)], tmp_path, clean_env(), 5, threading.Event())
 
 
 def test_split_command() -> None:

@@ -13,7 +13,8 @@ and any test command that uses exit codes.
 
 ## Output
 
-From a small synthetic repository ([how it was recorded](docs/evidence/record.py),
+unhunk also [found two untested hunks in itself](docs/evidence/self.md). The example below is from a
+small synthetic repository ([how it was recorded](docs/evidence/record.py),
 [Markdown](docs/evidence/demo.md) and [JSON](docs/evidence/demo.json) versions):
 
 ```text

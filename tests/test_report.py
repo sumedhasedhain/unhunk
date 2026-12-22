@@ -22,6 +22,8 @@ def test_control_characters_do_not_reach_the_terminal() -> None:
 def test_markdown_cannot_be_broken_out_of() -> None:
     page = as_markdown(report("a`|\n# b.py", b"````\n# heading\n"))
     assert "\n# " not in page
+    assert "\n\n\n" not in page
+    assert "**1 hunk: 1 unproven" in page
     assert "  `````diff\n  +````\n  +# heading\n  `````" in page
     assert code("a`b") == "``a`b``"
 

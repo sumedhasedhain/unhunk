@@ -67,7 +67,8 @@ def notes(report: Report) -> list[str]:
 
 def summary(report: Report) -> str:
     counts = (f"{report.count(s)} {s}" for s in (UNPROVEN, COVERED, INCONCLUSIVE))
-    return f"{len(report.units)} hunks: {', '.join(counts)}"
+    total = len(report.units)
+    return f"{total} hunk{'s' if total != 1 else ''}: {', '.join(counts)}"
 
 
 def skipped_lines(report: Report) -> Iterable[str]:
