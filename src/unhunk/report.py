@@ -159,7 +159,7 @@ def as_markdown(report: Report) -> str:
         f"Command: {code(show_command(report.options.test))}. "
         f"Range: `{report.base[:10]}..{report.head[:10]}`."
     )
-    return "\n".join(out) + "\n"
+    return re.sub("\n{3,}", "\n\n", "\n".join(out)) + "\n"
 
 
 def as_json(report: Report) -> str:

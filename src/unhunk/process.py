@@ -32,6 +32,10 @@ class Cancelled(Exception):
     pass
 
 
+class CannotStart(UnhunkError):
+    pass
+
+
 @dataclass(frozen=True)
 class Finished:
     code: int | None  # None: it was stopped, and `problem` says why
@@ -71,7 +75,7 @@ def resolve(argv: list[str], cwd: Path) -> list[str]:
             None,
         )
     if found is None:
-        raise UnhunkError(
+        raise CannotStart(
             f"Cannot find the program {name!r}. The command runs in a clean copy of the "
             "repository, which has no untracked files: use a program on PATH or an absolute path. "
             "For shell syntax or shell built-ins add --shell."
@@ -119,7 +123,7 @@ def run(
                 **OWN_GROUP,
             )
         except OSError as error:
-            raise UnhunkError(f"Cannot start {command!r}: {error.strerror or error}.") from error
+            raise CannotStart(f"Cannot start {command!r}: {error.strerror or error}.") from error
         problem = ""
         try:
             while True:

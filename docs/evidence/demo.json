@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "unhunk": "0.1.0",
+  "base": "2213e81861b70d2b066d5617bf5623cc2c6f4fc7",
+  "head": "02733ae8f6ac3956709d75ae07952150eb79e8a7",
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "-q"
+  ],
+  "shell": false,
+  "build": null,
+  "baseline_seconds": [
+    0.219,
+    0.22
+  ],
+  "summary": {
+    "unproven": 2,
+    "covered": 1,
+    "inconclusive": 0
+  },
+  "hunks": [
+    {
+      "id": 1,
+      "kind": "hunk",
+      "path": "shop/cart.py",
+      "old_path": "shop/cart.py",
+      "old_start": 1,
+      "old_lines": 2,
+      "new_start": 1,
+      "new_lines": 2,
+      "removed": "def total(prices):\n    return sum(prices)\n",
+      "added": "def total(prices, discount=0):\n    return max(sum(prices) - discount, 0)\n",
+      "status": "covered",
+      "reason": "tests fail (exit code 1)",
+      "seconds": 0.237,
+      "cached": false,
+      "reverted_together_with": []
+    },
+    {
+      "id": 2,
+      "kind": "hunk",
+      "path": "shop/cart.py",
+      "old_path": "shop/cart.py",
+      "old_start": 5,
+      "old_lines": 0,
+      "new_start": 7,
+      "new_lines": 2,
+      "removed": "",
+      "added": "    if weight > 20:\n        return 9\n",
+      "status": "unproven",
+      "reason": "tests still pass",
+      "seconds": 0.208,
+      "cached": false,
+      "reverted_together_with": []
+    },
+    {
+      "id": 3,
+      "kind": "new file",
+      "path": "shop/export.py",
+      "old_path": "shop/export.py",
+      "old_start": 0,
+      "old_lines": 0,
+      "new_start": 0,
+      "new_lines": 0,
+      "removed": "",
+      "added": "def to_csv(rows):\n    return \"\\n\".join(\",\".join(map(str, row)) for row in rows)\n",
+      "status": "unproven",
+      "reason": "tests still pass",
+      "seconds": 0.216,
+      "cached": false,
+      "reverted_together_with": []
+    }
+  ],
+  "skipped": [
+    {
+      "where": "shop/cart.py:5",
+      "reason": "only comments or layout"
+    },
+    {
+      "where": "tests/test_cart.py",
+      "reason": "matches a skip glob"
+    }
+  ],
+  "notes": []
+}

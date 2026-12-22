@@ -89,6 +89,13 @@ def test_hooks_and_git_variables_are_not_used(repo: Repo) -> None:
     assert not marker.exists()
 
 
+def test_python_code_in_the_checkout_gets_no_bytecode(repo: Repo) -> None:
+    busy_repo(repo)  # stands in for a virtual environment that lives in the checkout
+    repo.write({"venv/helper.py": "x = 1\n"})
+    code = f"import sys; sys.path.insert(0, {str(repo.root / 'venv')!r}); import helper"
+    repo.result("--", PY, "-c", code)  # compares every file before and after
+
+
 def test_linked_worktree_of_the_user(repo: Repo, tmp_path: Path) -> None:
     busy_repo(repo)
     linked = tmp_path / "linked"

@@ -221,6 +221,39 @@ if text[4] == "old": sys.exit(125)
     assert repo.run("--base", "main~1", "--max-inconclusive", "2", *args).returncode == 1
 
 
+def test_mode_symlink_case_rename_and_submodule(repo: Repo) -> None:
+    body = "".join(f"line {i}\n" for i in range(9))
+    first = repo.commit({"run.sh": "echo\n", "Name.txt": body})
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{first},sub")
+    repo.git("commit", "-q", "-m", "add submodule entry")
+    target = repo.git("hash-object", "-w", "--stdin", stdin=b"run.sh")
+    repo.git("mv", "Name.txt", "name.txt")
+    repo.git("update-index", "--chmod=+x", "run.sh")
+    repo.git("update-index", "--add", "--cacheinfo", f"120000,{target},link")
+    repo.git("update-index", "--cacheinfo", f"160000,{repo.git('rev-parse', 'HEAD')},sub")
+    repo.git("commit", "-q", "-m", "change")
+    code = "import os, sys; sys.exit('name.txt' not in os.listdir('.'))"
+    data = repo.result("--", PY, "-c", code)
+    assert statuses(data) == {
+        "run.sh mode": "unproven",
+        "link new file": "unproven",
+        "name.txt rename": "covered",
+    }
+    assert [s["where"] for s in data["skipped"]] == ["sub"]
+
+
+def test_command_that_is_part_of_the_change(repo: Repo) -> None:
+    repo.commit({"a.txt": "1\n"})
+    name = "check.cmd" if os.name == "nt" else "check.sh"
+    repo.write({"a.txt": "2\n", name: "exit 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"})
+    repo.git("add", "-A")
+    repo.git("update-index", "--chmod=+x", name)
+    repo.commit({})
+    data = repo.result("--", f"./{name}")
+    assert statuses(data) == {"a.txt:1": "unproven", f"{name} new file": "inconclusive"}
+    assert "Cannot find the program" in data["hunks"][1]["reason"]
+
+
 def test_red_baseline_stops(repo: Repo) -> None:
     cart(repo)
     done = repo.run("--base", "main~1", "--", PY, "-c", "print('why'); raise SystemExit(3)")

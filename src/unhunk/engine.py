@@ -23,7 +23,7 @@ from unhunk.changes import (
     units_of,
 )
 from unhunk.errors import UnhunkError
-from unhunk.process import Cancelled, Command, Finished, run
+from unhunk.process import Cancelled, CannotStart, Command, Finished, run
 from unhunk.workspace import Source, Workspace, clean_env, copy_into, workspace
 
 COVERED, UNPROVEN, INCONCLUSIVE = "covered", "unproven", "inconclusive"
@@ -277,6 +277,8 @@ class Engine:
                 reason = f"exit code {done.code} means it cannot be tested"
                 return Outcome("stopped", reason, seconds, tail=done.tail)
             return Outcome("fail", f"tests fail (exit code {done.code})", seconds, tail=done.tail)
+        except CannotStart as error:  # the program itself can be part of the change
+            return Outcome("stopped", str(error))
         finally:
             self.idle.put(worktree)
 
