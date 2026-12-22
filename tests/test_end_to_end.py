@@ -144,7 +144,8 @@ class T(unittest.TestCase):
 
 
 def test_autocrlf_checkout_matches_the_user(repo: Repo) -> None:
-    repo.git("config", "core.autocrlf", "true")
+    with (repo.root / ".git/config").open("a") as file:
+        file.write("[core]\n\tautocrlf\n")  # a bare key means true
     test = (
         "import unittest\nclass T(unittest.TestCase):\n    def test(self):\n"
         "        self.assertEqual(open('a.txt', 'rb').read(), b'x\\r\\nB\\r\\n')\n"
@@ -210,15 +211,16 @@ if text[4] == "old": sys.exit(125)
 """
     repo.commit({"run.py": script, "a.txt": "old\n-\nold\n-\nold\n"})
     repo.commit({"a.txt": "new\n-\nnew\n-\nnew\n"})
-    args = ("--broken-exit", "7", "--timeout", "4", "--", PY, "run.py")
-    data = repo.result(*args)
+    args = ("--format", "json", "--broken-exit", "7", "--timeout", "3", "--", PY, "run.py")
+    done = repo.run("--base", "main~1", "--max-inconclusive", "2", *args)
+    assert done.returncode == 1, done.stderr
+    data = json.loads(done.stdout)
     assert [h["status"] for h in data["hunks"]] == ["inconclusive"] * 3
     reasons = [h["reason"] for h in data["hunks"]]
     assert "exit code 7" in reasons[0]
-    assert "timed out after 4 s" in reasons[1]
+    assert "timed out after 3 s" in reasons[1]
     assert "exit code 125" in reasons[2]
     assert repo.run("--base", "main~1", *args).returncode == 0
-    assert repo.run("--base", "main~1", "--max-inconclusive", "2", *args).returncode == 1
 
 
 def test_mode_symlink_case_rename_and_submodule(repo: Repo) -> None:
@@ -246,12 +248,11 @@ def test_command_that_is_part_of_the_change(repo: Repo) -> None:
     repo.commit({"a.txt": "1\n"})
     name = "check.cmd" if os.name == "nt" else "check.sh"
     repo.write({"a.txt": "2\n", name: "exit 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"})
-    repo.git("add", "-A")
-    repo.git("update-index", "--chmod=+x", name)
+    (repo.root / name).chmod(0o755)
     repo.commit({})
     data = repo.result("--", f"./{name}")
     assert statuses(data) == {"a.txt:1": "unproven", f"{name} new file": "inconclusive"}
-    assert "Cannot find the program" in data["hunks"][1]["reason"]
+    assert "Cannot find an executable program" in data["hunks"][1]["reason"]
 
 
 def test_red_baseline_stops(repo: Repo) -> None:
@@ -383,7 +384,10 @@ def test_shell_is_used_only_on_request(repo: Repo) -> None:
     line = "exit 0" if os.name == "nt" else "true && exit 0"
     data = repo.result("--shell", "--", line)
     assert data["shell"] is True
-    assert "cannot find the program" in repo.run("--base", "main~1", "--", "exit").stderr.lower()
+    assert (
+        "cannot find an executable program"
+        in repo.run("--base", "main~1", "--", "exit").stderr.lower()
+    )
 
 
 def test_nothing_changed(repo: Repo) -> None:

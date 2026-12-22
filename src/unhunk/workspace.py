@@ -100,6 +100,18 @@ def git(
     return done.stdout
 
 
+def config_lines(key: str, value: str) -> str:
+    """One setting in git's configuration syntax. `key` is section[.subsection].name."""
+
+    def quote(part: str) -> str:
+        return '"' + part.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    section, _, rest = key.partition(".")
+    subsection, _, name = rest.rpartition(".")
+    head = f"{section} {quote(subsection)}" if subsection else section
+    return f"[{head}]\n\t{name} = {quote(value).replace('\n', '\\n')}\n"
+
+
 def text(data: bytes) -> str:
     return data.decode("utf-8", "surrogateescape")
 
@@ -168,6 +180,8 @@ class Workspace:
         self.repo = folder / "repo"
         self._names = itertools.count()
         self._base_index: dict[str, Path] = {}
+        self._shas: dict[Entry, tuple[str, str]] = {}
+        self._git_dirs: dict[Path, Path] = {}
         self._kept: dict[Path, list[str]] = {}
         source_format = source.git("rev-parse", "--show-object-format").decode().strip()
         self.repo.mkdir()
@@ -193,15 +207,18 @@ class Workspace:
             settings = source.git("config", "-z", "--get-regexp", _CONFIG)
         except UnhunkError:  # exit code 1: none are set
             settings = b""
-        pairs = [text(item).partition("\n") for item in settings.split(b"\0") if item]
+        pairs = []
+        for item in settings.split(b"\0")[:-1]:
+            key, equals, value = text(item).partition("\n")
+            pairs.append((key, value if equals else "true"))  # a bare key means true
         pairs += [
-            ("core.hooksPath", "", os.devnull),
-            ("core.longpaths", "", "true"),
-            ("gc.auto", "", "0"),
-            ("maintenance.auto", "", "false"),
+            ("core.hooksPath", os.devnull),
+            ("core.longpaths", "true"),
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
         ]
-        for key, _, value in pairs:
-            self.git("config", "--replace-all", key, value)
+        with (dot_git / "config").open("ab") as file:  # one write instead of a process per key
+            file.write(raw("".join(config_lines(key, value) for key, value in pairs)))
 
     def git(self, *args: str, stdin: bytes | None = None, index: Path | None = None) -> bytes:
         env = {"GIT_INDEX_FILE": str(index)} if index else None
@@ -232,14 +249,16 @@ class Workspace:
             old_path = new_path = text(next(fields))
             if status[0] == "R":
                 new_path = text(next(fields))
-            old, new = self.blob(old_sha, old_mode), self.blob(new_sha, new_mode)
-            found.append(Entry(status[0], old_path, new_path, old_mode, new_mode, old, new))
+            old = self.blob(old_sha, old_mode)
+            new = old if old_sha == new_sha else self.blob(new_sha, new_mode)
+            entry = Entry(status[0], old_path, new_path, old_mode, new_mode, old, new)
+            self._shas[entry] = (old_sha, new_sha)
+            found.append(entry)
         return found
 
     def ranges(self, entry: Entry, context: int) -> list[Range]:
         if not splittable(entry) or entry.old == entry.new:
             return []
-        shas = [self.store(data) for data in (entry.old, entry.new)]
         diff = self.git(
             "diff",
             "--no-ext-diff",
@@ -248,7 +267,7 @@ class Workspace:
             "--text",
             "-U0",
             "--inter-hunk-context=0",
-            *shas,
+            *self._shas[entry],
         )
         return parse_ranges(diff, context)
 
@@ -288,6 +307,8 @@ class Workspace:
     def add_worktree(self, commit: str) -> Path:
         path = self.folder / f"w{next(self._names)}"
         self.git("worktree", "add", "-q", "--detach", str(path), commit)
+        git_dir = git("rev-parse", "--absolute-git-dir", cwd=path)
+        self._git_dirs[path] = Path(text(git_dir).rstrip("\r\n"))
         return path
 
     def keep_untracked(self, worktree: Path) -> None:
@@ -297,8 +318,7 @@ class Workspace:
 
     def checkout(self, worktree: Path, commit: str, tree: str) -> None:
         """Make the worktree hold exactly `tree`, whatever the last test run left behind."""
-        git_dir = Path(text(git("rev-parse", "--absolute-git-dir", cwd=worktree)).rstrip("\r\n"))
-        (git_dir / "index.lock").unlink(missing_ok=True)
+        (self._git_dirs[worktree] / "index.lock").unlink(missing_ok=True)
         git("checkout", "-q", "-f", "--detach", commit, cwd=worktree)
         keep = [f"--exclude=/{_escape(path)}" for path in self._kept.get(worktree, [])]
         git("clean", "-ffdxq", *keep, cwd=worktree)

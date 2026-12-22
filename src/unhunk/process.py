@@ -76,7 +76,7 @@ def resolve(argv: list[str], cwd: Path) -> list[str]:
         )
     if found is None:
         raise CannotStart(
-            f"Cannot find the program {name!r}. The command runs in a clean copy of the "
+            f"Cannot find an executable program {name!r}. The command runs in a clean copy of the "
             "repository, which has no untracked files: use a program on PATH or an absolute path. "
             "For shell syntax or shell built-ins add --shell."
         )

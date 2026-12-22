@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import PY, Repo, statuses
 
-from unhunk.workspace import Source, remove_tree, workspace
+from unhunk.workspace import Source, config_lines, remove_tree, workspace
 
 HOSTILE = """\
 import pathlib, subprocess
@@ -159,6 +159,19 @@ def test_a_link_left_by_the_tests_is_not_followed_between_runs(repo: Repo, tmp_p
     data = repo.result("--jobs", "1", "--", PY, "-c", code)
     assert set(statuses(data).values()) == {"unproven"}
     assert (precious / "file").read_text() == "keep"
+
+
+def test_settings_survive_the_copy(tmp_path: Path) -> None:
+    file = tmp_path / "config"
+    settings = {
+        "core.eol": "lf",
+        "filter.a b.c.clean": 'x "q" \\ # ; %f',
+        'filter.q"\\.smudge': " two\nlines ",
+    }
+    file.write_bytes("".join(config_lines(k, v) for k, v in settings.items()).encode())
+    for key, value in settings.items():
+        command = ["git", "config", "-z", "--file", str(file), key]
+        assert subprocess.run(command, capture_output=True).stdout == value.encode() + b"\0"
 
 
 def test_workspace_is_removed_after_an_error(

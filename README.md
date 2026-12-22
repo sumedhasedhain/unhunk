@@ -21,10 +21,10 @@ small synthetic repository ([how it was recorded](docs/evidence/record.py),
 $ unhunk --base main --format text --no-cache -- python -m pytest -q
 baseline green, 2 of 2 runs, 0.2 s
 [1/3] unproven     #2 shop/cart.py:7-8 (0.2 s)
-[2/3] covered      #1 shop/cart.py:1-2 (0.3 s)
+[2/3] covered      #1 shop/cart.py:1-2 (0.2 s)
 [3/3] unproven     #3 shop/export.py (new file) (0.2 s)
 
-unhunk 0.1.0  2213e81861..02733ae8f6
+unhunk 0.1.0  28e8b51f12..fd97191457
 command  python -m pytest -q  (no shell)
 
 UNPROVEN: the tests pass without these
@@ -128,8 +128,8 @@ In CI, fetch the full history first (`fetch-depth: 0` with `actions/checkout`).
 ## How it works
 
 1. A private repository is made in the temp directory. It reads objects from yours and shares
-   nothing else: no refs, no stash, no configuration file, no hooks, no remote. Its worktrees are
-   where everything happens. They hold committed files only.
+   nothing else; its refs and its line-ending and filter
+   settings are copies, and it has no stash, hooks or remote. Everything happens in its worktrees. They hold committed files only.
 2. The unchanged head is tested at least twice, on all copies at once. If it is red or flaky,
    unhunk stops: a revert would prove nothing.
 3. Each hunk, new file, deletion, rename, mode change or binary change is reverted by itself, and
